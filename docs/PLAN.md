@@ -66,15 +66,55 @@ PR closed / merged ─▶ helm uninstall + terraform destroy + delete state file
 - [x] `aws login` works.
 - [ ] **New habit:** before you close the laptop, run `terraform destroy` in `envs/platform` (infra repo).
 
-## Step 1: Check what your account allows (15 minutes, free)
+## Step 1: Check what your account allows, in the console (20 minutes, free)
 
-Your account is AWS's "new experience" type, with SCPs managed by AWS. Before writing code, check that the pieces this project needs are allowed:
+Your account is AWS's "new experience" type, with SCPs managed by AWS. Before writing code, **create each building block by hand in the console**. That proves it's allowed, and shows you what Terraform will automate later. Then **delete everything**. From Step 2 on, Terraform creates and manages all of it, and nothing is left over from clicking around.
 
-- [ ] Create a test role (any trust policy), then delete it: `aws iam create-role` / `aws iam delete-role`.
-- [ ] Create the **GitHub OIDC provider**: `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. Keep it, because you'll need it.
-- [ ] `aws eks list-clusters --region eu-north-1` should return an empty list, not AccessDenied.
+**Before you start:** in the top-right region menu, choose **Europe (Stockholm) `eu-north-1`**. IAM is global, but EKS and ECR are regional.
 
-**If creating the role or the OIDC provider is blocked**, tell me and we'll switch to plan B. CI would then run `plan` only, and you'd run `apply` locally with `aws login`. All the Terraform concepts stay the same.
+### Test 1: an IAM role
+- [ ] **IAM → Roles → Create role**
+- [ ] Trusted entity type: **AWS service**. Use case: **EC2**. Then **Next**.
+- [ ] Permissions: add none. Click **Next**.
+- [ ] Role name: `step1-test-role`. Click **Create role**.
+
+✅ The role appears in the list. Open it and look at the **Trust relationships** tab: that JSON is the *trust policy* you'll write in Terraform in Step 3.
+
+### Test 2: a permission boundary on that role
+- [ ] Open `step1-test-role` → **Permissions** tab → **Permissions boundary** section → **Set permissions boundary**.
+- [ ] Choose `ReadOnlyAccess` → **Set boundary**.
+
+✅ The role shows *Permissions boundary: ReadOnlyAccess*. This is the same mechanism `preview-boundary` will use for every `pr-*` role.
+
+### Test 3: the GitHub OIDC identity provider
+- [ ] **IAM → Identity providers → Add provider**
+- [ ] Provider type: **OpenID Connect**
+- [ ] Provider URL: `https://token.actions.githubusercontent.com`
+- [ ] Audience: `sts.amazonaws.com`
+- [ ] Click **Add provider**.
+
+✅ The provider appears in the list. This is what lets GitHub Actions log in to AWS without keys.
+
+### Test 4: EKS
+- [ ] **Elastic Kubernetes Service → Clusters** (in Stockholm)
+
+✅ An empty list, *"No clusters"*, and no error. Don't create a cluster; that costs money and comes in Step 5.
+
+### Test 5: ECR
+- [ ] **Elastic Container Registry → Private registry → Repositories**
+
+✅ An empty list and no error.
+
+> ❌ **What a failure looks like:** an *AccessDenied … service control policy* message, or a **"Feature unavailable"** banner with an **"Activate advanced features"** button. **Never click that button.** It's irreversible and removes your spend limit. Take a screenshot instead.
+
+### Clean up: delete everything
+- [ ] **IAM → Identity providers** → select `token.actions.githubusercontent.com` → **Delete** → confirm.
+- [ ] **IAM → Roles** → select `step1-test-role` → **Delete** → type the role name → **Delete**.
+- [ ] Check that both lists are back to how they were. The role list shows only AWS-managed roles, such as `AccountFullAccessRole` and `AWSServiceRoleFor…`.
+
+**Done when:** all 5 tests are ✅ and both test resources are deleted. From now on, **nothing is created by hand**: the OIDC provider and the roles come back in Step 3, as Terraform code in `bootstrap/`.
+
+**If Test 1, 2 or 3 fails**, tell me and we'll switch to plan B. CI would then run `plan` only, and you'd run `apply` locally with `aws login`. All the Terraform concepts stay the same.
 
 **Learn:** [IAM: Policies and Permissions](https://www.pluralsight.com/courses/identity-access-management-aws-policies-permissions), plus GitHub's "Configuring OpenID Connect in AWS" doc.
 
@@ -88,7 +128,7 @@ You've already done this once for `resume-site`. This time, write it yourself.
 **Done when:** running two `terraform plan` commands at the same time gives a lock error.
 
 ## Step 3: GitHub OIDC + CI roles (2–3 hours, free)
-- [ ] `bootstrap/` in the infra repo: the OIDC provider (if you didn't keep the one from Step 1), plus three roles. [REPOSITORIES.md](REPOSITORIES.md) explains them in detail.
+- [ ] `bootstrap/` in the infra repo: the GitHub OIDC provider (`aws_iam_openid_connect_provider`, the same thing you clicked in Step 1, now as code), plus three roles. [REPOSITORIES.md](REPOSITORIES.md) explains them in detail.
 
 | Role | Who can assume it (trust `sub`) | Permissions |
 |---|---|---|
