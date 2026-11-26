@@ -6,7 +6,7 @@ Every pull request gets its own **ephemeral environment** on Amazon EKS:
 - its own least-privilege IAM role, reached through EKS Pod Identity;
 - its own URL.
 
-GitHub Actions creates the environment on PR open, authenticating with **OIDC** (no stored AWS keys), and **tears it down** when the PR closes. Everything is provisioned with **Terraform**, with remote state in S3.
+GitHub Actions, through reusable workflows owned by the [infra repo](https://github.com/elad1122/eks-preview-lab-infra), creates the environment on PR open, authenticating with **OIDC** (no stored AWS keys), and **tears it down** when the PR closes. Everything is provisioned with **Terraform**, with remote state in S3.
 
 > 🚧 Work in progress. See **[docs/PLAN.md](docs/PLAN.md)** for the step-by-step plan and the cost model, which is designed to fit in about $20 of AWS credits.
 
@@ -16,8 +16,10 @@ GitHub Actions creates the environment on PR open, authenticating with **OIDC** 
 |---|---|---|
 | [`app/`](app) | Preview App: a small Flask service. Its page shows the environment, commit, pod, namespace and whether its IAM role can reach its bucket, and it saves notes to S3. | ✅ Ready, tested |
 | [`chart/preview-app`](chart/preview-app) | Helm chart: non-root, read-only root filesystem, probes, Pod Identity service account, and an ALB ingress on a shared ingress group | ✅ Ready |
-| [`infra/`](infra) | Terraform: bootstrap, VPC, EKS and per-PR environments | 🚧 In progress |
-| `.github/workflows/` | `app-ci.yml` (tests, image, Helm lint) ✅. `preview.yml` / `teardown.yml` 🚧 | Partly ready |
+| `.github/workflows/` | `app-ci.yml` (tests, image, Helm lint) ✅. `preview.yml` / `teardown.yml`, thin callers of the infra repo's reusable workflows, 🚧 | Partly ready |
+| [`docs/`](docs) | [PLAN.md](docs/PLAN.md) (steps + cost model) and [REPOSITORIES.md](docs/REPOSITORIES.md) (why two repos, cross-repo OIDC) | ✅ |
+
+**Infrastructure lives in its own repo:** **[eks-preview-lab-infra](https://github.com/elad1122/eks-preview-lab-infra)**. It holds Terraform (bootstrap, VPC, EKS, per-PR environments), the IAM/OIDC roles, and the reusable `preview` / `teardown` workflows this repo calls. 🚧 In progress.
 
 ## The app
 

@@ -1,5 +1,6 @@
-# App checks that need no AWS access. Your preview.yml / teardown.yml (Step 8 of
-# docs/PLAN.md) will build on this and add OIDC, ECR push, Terraform and Helm deploys.
+# App checks that need no AWS access. Deploying to AWS (OIDC, ECR push, Terraform,
+# Helm) happens in the reusable workflows of elad1122/eks-preview-lab-infra, which
+# this repo's preview.yml / teardown.yml will call (docs/PLAN.md step 8).
 name: App CI
 
 on:

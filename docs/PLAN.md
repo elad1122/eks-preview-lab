@@ -8,10 +8,12 @@
 
 **Who does what:**
 
-| Part | Who |
-|---|---|
-| `app/` and `chart/`: the product that gets deployed | ✅ Ready in this repo |
-| `infra/` and `.github/workflows/preview.yml` / `teardown.yml` | **You**. That's the learning. |
+| Part | Repo | Who |
+|---|---|---|
+| `app/` and `chart/`: the product that gets deployed | **[eks-preview-lab](https://github.com/elad1122/eks-preview-lab)** (this repo) | ✅ Ready |
+| Terraform plus the reusable `preview.yml` / `teardown.yml` workflows | **[eks-preview-lab-infra](https://github.com/elad1122/eks-preview-lab-infra)** | **You**. That's the learning. |
+
+Why there are two repos, and how they talk to each other (reusable workflows, cross-repo OIDC trust): **[REPOSITORIES.md](REPOSITORIES.md)**.
 
 **Budget:** $119.99 in credits, until May 2027. With the rules below, the whole project should cost **about $15–25**.
 
@@ -20,7 +22,7 @@
 ## The design: same concepts, smaller footprint
 
 ```
-GitHub PR opened ──▶ GitHub Actions ──OIDC──▶ AWS (no stored keys)
+App repo PR opened ──▶ calls infra repo's reusable preview.yml ──OIDC──▶ AWS (no stored keys)
                           │
                           ├─ terraform apply  envs/preview  (state key: preview/pr-<N>.tfstate)
                           │     ├─ S3 bucket          pr-<N>     (the PR's own data)
@@ -62,7 +64,7 @@ PR closed / merged ─▶ helm uninstall + terraform destroy + delete state file
 ## Step 0: Guardrails (✅ done)
 - [x] Budgets: total credits, monthly pace, a $1 alert for real charges, and the site budget.
 - [x] `aws login` works.
-- [ ] **New habit:** before you close the laptop, run `terraform destroy` in `infra/envs/platform`.
+- [ ] **New habit:** before you close the laptop, run `terraform destroy` in `envs/platform` (infra repo).
 
 ## Step 1: Check what your account allows (15 minutes, free)
 
@@ -79,41 +81,43 @@ Your account is AWS's "new experience" type, with SCPs managed by AWS. Before wr
 ## Step 2: Remote state (1–2 hours, free)
 You've already done this once for `resume-site`. This time, write it yourself.
 
-- [ ] `infra/bootstrap/`: an S3 bucket `eks-lab-tfstate-<account-id>` with versioning, encryption, block public access and a TLS-only policy.
+- [ ] `bootstrap/` in the infra repo: an S3 bucket `eks-lab-tfstate-<account-id>` with versioning, encryption, block public access and a TLS-only policy.
 - [ ] Locking with `use_lockfile = true`.
 - [ ] **Optional, for your CV wording:** also create a DynamoDB table (`LockID` key, on-demand billing, pennies) and try `dynamodb_table = ...` once, to understand how locking worked before S3 lock files. Then switch back. Interviewers may ask about both.
 
 **Done when:** running two `terraform plan` commands at the same time gives a lock error.
 
 ## Step 3: GitHub OIDC + CI roles (2–3 hours, free)
-- [ ] `infra/bootstrap/`: the OIDC provider (if you didn't keep the one from Step 1), plus three roles:
+- [ ] `bootstrap/` in the infra repo: the OIDC provider (if you didn't keep the one from Step 1), plus three roles. [REPOSITORIES.md](REPOSITORIES.md) explains them in detail.
 
 | Role | Who can assume it (trust `sub`) | Permissions |
 |---|---|---|
-| `gha-plan` | `repo:elad1122/eks-preview-lab:pull_request` | ReadOnlyAccess + read/write the lock file in the state bucket |
-| `gha-apply` | `repo:elad1122/eks-preview-lab:ref:refs/heads/main` | What `platform` needs (start broad, tighten later) |
-| `gha-preview` | `repo:elad1122/eks-preview-lab:pull_request` | Only `pr-*` S3 buckets, only `pr-*` IAM roles **that carry the boundary**, EKS Pod Identity associations, `eks:DescribeCluster`, and push to the ECR repo |
+| `gha-infra-plan` | `repo:elad1122/eks-preview-lab-infra:pull_request` | ReadOnlyAccess + read/write the lock file in the state bucket |
+| `gha-infra-apply` | `repo:elad1122/eks-preview-lab-infra:ref:refs/heads/main` | What `envs/platform` needs (start broad, tighten later) |
+| `gha-preview` | The app repo's PRs, **and only through the infra repo's `preview.yml` / `teardown.yml`** (the `job_workflow_ref` in the customized `sub`) | Only `pr-*` S3 buckets, only `pr-*` IAM roles **that carry the boundary**, EKS Pod Identity associations, `eks:DescribeCluster`, and push to the ECR repo |
 
 - [ ] **A permission boundary** `preview-boundary`. Every `pr-*` role must carry it, and `gha-preview` can only create roles with `iam:PermissionsBoundary` set to it.
+- [ ] **Customize the app repo's OIDC `sub` claim** to include `job_workflow_ref`, with the one-time `gh api` command in [REPOSITORIES.md](REPOSITORIES.md).
 - [ ] Use `StringEquals` on `sub`, not `StringLike repo:*`.
 
 **Done when:**
-- a test workflow on a PR runs `aws sts get-caller-identity` as `gha-plan`;
-- the same workflow from another branch can't assume `gha-apply`.
+- a test workflow on an infra-repo PR runs `aws sts get-caller-identity` as `gha-infra-plan`;
+- the same workflow from another branch can't assume `gha-infra-apply`;
+- a workflow written directly in the app repo **can't** assume `gha-preview`.
 
 ## Step 4: VPC module (2–3 hours, about $0 with no NAT)
-- [ ] `infra/modules/vpc`:
+- [ ] `modules/vpc` (infra repo):
   - `10.20.0.0/16`, 2 AZs;
   - public subnets `/20` (nodes and ALB live here);
   - private subnets `/20` (created but unused, ready for NAT later);
   - IGW and route tables.
 - [ ] Subnet tags: `kubernetes.io/role/elb = 1` on the public subnets.
-- [ ] Use it from `infra/envs/platform`.
+- [ ] Use it from `envs/platform`.
 
 **Done when:** `apply` and then `destroy` both run cleanly.
 
 ## Step 5: EKS module (one evening, about $0.15/hour while up)
-- [ ] `infra/modules/eks`:
+- [ ] `modules/eks` (infra repo):
   - the cluster (with `authentication_mode = "API"`, which uses access entries);
   - 1 managed node group (Spot, t3.medium, min 1, max 2);
   - add-ons: `vpc-cni`, `coredns`, `kube-proxy`, `eks-pod-identity-agent`.
@@ -124,7 +128,7 @@ You've already done this once for `resume-site`. This time, write it yourself.
 **Done when:** `kubectl get nodes` shows 1 Ready node, and the LB controller pods are running.
 
 ## Step 6: Ship the app manually first (1 hour)
-Before automating, do the whole flow by hand once:
+Before automating, do the whole flow by hand once, from this app repo:
 ```bash
 docker build -t <ecr>/preview-app:manual app/
 docker push <ecr>/preview-app:manual
@@ -135,7 +139,7 @@ helm upgrade --install demo chart/preview-app -n demo --create-namespace \
 **Done when:** `http://<alb-dns>/demo/` shows the app page. The ALB DNS name is in `kubectl get ingress -n demo`.
 
 ## Step 7: Per-PR infrastructure with Terraform (one evening, about $0)
-- [ ] `infra/envs/preview`, taking the variable `pr_number`. It creates:
+- [ ] `envs/preview` (infra repo), taking the variable `pr_number`. It creates:
   - the S3 bucket `eks-lab-pr-<N>-<account-id>`, with `force_destroy = true`;
   - the IAM role `pr-<N>-app`, with the boundary, allowed only `s3:GetObject`, `PutObject` and `ListBucket` on **that** bucket;
   - `aws_eks_pod_identity_association`: namespace `pr-<N>`, service account `preview-app` → that role;
@@ -146,14 +150,21 @@ helm upgrade --install demo chart/preview-app -n demo --create-namespace \
 **Done when:** running it by hand with `pr_number=1` creates everything, the app's notes page saves notes to the PR's bucket, and `destroy` removes it all.
 
 ## Step 8: The pipeline, the core of the project (one or two evenings)
-- [ ] `.github/workflows/preview.yml` runs on `pull_request: [opened, synchronize, reopened]`:
+**In the infra repo:** write two **reusable** workflows (`on: workflow_call`).
+- [ ] `.github/workflows/preview.yml`:
   1. Assume `gha-preview` with OIDC (`aws-actions/configure-aws-credentials`).
-  2. Build the image and push it, tagged with the commit SHA.
-  3. `terraform apply` in `envs/preview` with `pr_number = github.event.number`.
-  4. `helm upgrade --install pr-<N> chart/preview-app -n pr-<N>` with the image, `env.name=pr-<N>`, `basePath=/pr-<N>`, `notesBucket=<bucket>`, `gitSha=<sha>`.
-  5. Comment the preview URL on the PR.
-- [ ] `.github/workflows/teardown.yml` runs on `pull_request: [closed]` (merged **or** not): `helm uninstall`, then `terraform destroy`, then delete the state object.
+  2. Check out the **caller** (the app repo) and the infra repo, in a subfolder.
+  3. Build the image from `app/` and push it, tagged with the commit SHA.
+  4. `terraform apply` in `envs/preview` with `pr_number = github.event.number`.
+  5. `helm upgrade --install pr-<N> chart/preview-app -n pr-<N>` with the image, `env.name=pr-<N>`, `basePath=/pr-<N>`, `notesBucket=<bucket>`, `gitSha=<sha>`.
+  6. Comment the preview URL on the PR.
+- [ ] `.github/workflows/teardown.yml`: `helm uninstall`, then `terraform destroy`, then delete the state object.
 - [ ] `concurrency: preview-${{ github.event.number }}`, so two runs of the same PR never apply at the same time.
+- [ ] `apply.yml`: applies `envs/platform` on merge to the infra repo's `main`, as `gha-infra-apply`.
+
+**In the app repo:** two thin callers, about 10 lines each. There's an example in the [infra README](https://github.com/elad1122/eks-preview-lab-infra#the-contract-with-the-app-repo).
+- [ ] `.github/workflows/preview.yml` on `pull_request: [opened, synchronize, reopened]` → `uses: elad1122/eks-preview-lab-infra/.github/workflows/preview.yml@main`
+- [ ] `.github/workflows/teardown.yml` on `pull_request: [closed]` (merged **or** not) → `uses: .../teardown.yml@main`
 
 **Done when:**
 - open a PR → a URL appears in about 3 minutes;
@@ -161,8 +172,9 @@ helm upgrade --install demo chart/preview-app -n demo --create-namespace \
 - close the PR → nothing tagged `pr=<N>` is left.
 
 ## Step 9: Guardrails and polish (one evening)
-- [ ] `reaper.yml`: a scheduled workflow, every night, that destroys `pr-*` environments whose PR is closed or older than 24 hours.
-- [ ] `tflint` and `checkov` on `infra/` in PRs. `terraform fmt -check` and `validate` too.
+- [ ] `reaper.yml` (infra repo): a scheduled workflow, every night, that destroys `pr-*` environments whose PR is closed or older than 24 hours.
+- [ ] `tflint` and `checkov` in the infra repo's `infra-ci.yml`.
+- [ ] Tag the infra repo `v1`, and switch the app repo's callers from `@main` to `@v1`. `terraform fmt -check` and `validate` too.
 - [ ] Tighten `gha-apply` with **IAM Access Analyzer policy generation**, based on what CloudTrail saw it use.
 - [ ] README: architecture diagram, the cost trade-offs table above, and a GIF of a PR going from opened to preview to closed.
 - [ ] **Update your CV wording** to match what you built, for example "remote state with S3 native locking (migrated from DynamoDB)".
@@ -172,7 +184,7 @@ helm upgrade --install demo chart/preview-app -n demo --create-namespace \
 ## Session routine (every time)
 ```bash
 aws login --remote                       # paste the link into the Chrome window that's signed in to the console
-cd infra/envs/platform && terraform apply  # about 12–15 minutes for EKS
+cd eks-preview-lab-infra/envs/platform && terraform apply  # about 12–15 minutes for EKS
 # ... work ...
 terraform destroy                        # before you stop. Do not skip.
 ```
