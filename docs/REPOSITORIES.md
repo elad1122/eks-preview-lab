@@ -21,7 +21,8 @@ eks-preview-lab (app repo)                     eks-preview-lab-infra (infra repo
 ──────────────────────────                     ─────────────────────────────────
 PR opened / pushed
   └─ .github/workflows/preview.yml  ──uses──▶  .github/workflows/preview.yml  (reusable, @main)
-       (10 lines, no AWS logic)                  1. OIDC → assume gha-preview
+       (10 lines, no AWS logic)                  1. log in → assume gha-preview
+                                                    (OIDC in an org / CI user in this lab)
                                                  2. checkout app (caller) + infra
                                                  3. docker build + push to ECR
                                                  4. terraform apply envs/preview  (pr_number)
@@ -37,7 +38,9 @@ PR closed
 
 **Reusable workflows** (`on: workflow_call`) run *in the caller's context*: the app repo's PR, commit and permissions. Their steps are defined and versioned in the infra repo. Because both repos are public, no extra access setup is needed.
 
-## OIDC trust across the two repos
+## OIDC trust across the two repos (target design)
+
+> **In this lab**, the account can't create the GitHub OIDC identity provider, so CI logs in with an assume-role-only CI user instead. The trust below is the **target design**, the one an organization's account baseline enables. The lab replacement, and how the per-repo separation is kept with secret scoping, is described in **[CI-AUTHENTICATION.md](CI-AUTHENTICATION.md)**.
 
 The interesting security question is this: the reusable workflow runs **for the app repo**, so the OIDC token's default `sub` claim is `repo:elad1122/eks-preview-lab:pull_request`. If the `gha-preview` role trusted only that, **any** workflow an app developer writes in the app repo could assume it.
 
@@ -67,11 +70,11 @@ The interesting security question is this: the reusable workflow runs **for the 
 
 ## Roles per repo
 
-| Role | Trusted `sub` | Used by |
-|---|---|---|
-| `gha-infra-plan` | `repo:elad1122/eks-preview-lab-infra:pull_request` | `infra-ci.yml`: plan on infra PRs (read-only) |
-| `gha-infra-apply` | `repo:elad1122/eks-preview-lab-infra:ref:refs/heads/main` | `apply.yml`: applies `envs/platform` |
-| `gha-preview` | app repo + `job_workflow_ref` of `preview.yml` / `teardown.yml` (above) | Per-PR environments. Every role it creates must carry `preview-boundary`. |
+| Role | Trusted by: OIDC `sub` (organization) | Trusted by: CI user (this lab) | Used by |
+|---|---|---|---|
+| `gha-infra-plan` | `repo:elad1122/eks-preview-lab-infra:pull_request` | `ci-infra` (repo secret in the infra repo) | `infra-ci.yml`: plan on infra PRs (read-only) |
+| `gha-infra-apply` | `repo:elad1122/eks-preview-lab-infra:ref:refs/heads/main` | `ci-infra` (`production` environment secret, `main` only) | `apply.yml`: applies `envs/platform` |
+| `gha-preview` | app repo + `job_workflow_ref` of `preview.yml` / `teardown.yml` (above) | `ci-preview` (secret only in the app repo, passed with `secrets: inherit`) | Per-PR environments. Every role it creates must carry `preview-boundary`. |
 
 ## The contract between the repos
 

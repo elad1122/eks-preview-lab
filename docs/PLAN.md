@@ -22,7 +22,8 @@ Why there are two repos, and how they talk to each other (reusable workflows, cr
 ## The design: same concepts, smaller footprint
 
 ```
-App repo PR opened ──▶ calls infra repo's reusable preview.yml ──OIDC──▶ AWS (no stored keys)
+App repo PR opened ──▶ calls infra repo's reusable preview.yml ──login──▶ AWS role gha-preview
+                          (login = OIDC in an organization; a CI user + AssumeRole in this lab, see CI-AUTHENTICATION.md)
                           │
                           ├─ terraform apply  envs/preview  (state key: preview/pr-<N>.tfstate)
                           │     ├─ S3 bucket          pr-<N>     (the PR's own data)
@@ -86,14 +87,22 @@ Your account is AWS's "new experience" type, with SCPs managed by AWS. Before wr
 
 ✅ The role shows *Permissions boundary: ReadOnlyAccess*. This is the same mechanism `preview-boundary` will use for every `pr-*` role.
 
-### Test 3: the GitHub OIDC identity provider
-- [ ] **IAM → Identity providers → Add provider**
-- [ ] Provider type: **OpenID Connect**
-- [ ] Provider URL: `https://token.actions.githubusercontent.com`
-- [ ] Audience: `sts.amazonaws.com`
-- [ ] Click **Add provider**.
+### Test 3: the GitHub OIDC identity provider (❌ result: not available, replacement below)
+- [x] **IAM → Identity providers** shows *"Feature unavailable"* with an **"Activate advanced features"** button. Activating means upgrading to a paid plan, **removes the spend limit**, and **can't be reversed**, so we **don't do it**.
 
-✅ The provider appears in the list. This is what lets GitHub Actions log in to AWS without keys.
+**What this means for the project:**
+- **In an organization,** the cloud/security team's **account baseline** already provides the GitHub OIDC provider, and the platform team only *references* it.
+- **In this lab,** we use the standard replacement: a **CI IAM user** that has no permissions except `sts:AssumeRole` into the same CI roles. The roles, permissions and boundaries stay exactly the same; only the login step changes.
+- Terraform supports both modes through one variable (`ci_auth = "oidc"` or `"iam_user"`). The full design, the security trade-offs and how to move to OIDC later are in **[CI-AUTHENTICATION.md](CI-AUTHENTICATION.md)**.
+
+### Test 3b: an IAM user with an access key (the replacement)
+- [ ] **IAM → IAM users → Create user**
+- [ ] User name: `step1-test-user`. **Leave "Provide user access to the AWS Management Console" unticked.** Then **Next**.
+- [ ] Permissions: add none. Click **Next**, then **Create user**.
+- [ ] Open the user → **Security credentials** tab → **Access keys** → **Create access key** → use case **"Third-party service"** → tick the confirmation → **Next** → **Create access key**.
+- [ ] **Don't copy or save the key.** This only checks that it *can* be created. Click **Done**.
+
+✅ The user exists, and has one access key listed as **Active**.
 
 ### Test 4: EKS
 - [ ] **Elastic Kubernetes Service → Clusters** (in Stockholm)
@@ -108,15 +117,15 @@ Your account is AWS's "new experience" type, with SCPs managed by AWS. Before wr
 > ❌ **What a failure looks like:** an *AccessDenied … service control policy* message, or a **"Feature unavailable"** banner with an **"Activate advanced features"** button. **Never click that button.** It's irreversible and removes your spend limit. Take a screenshot instead.
 
 ### Clean up: delete everything
-- [ ] **IAM → Identity providers** → select `token.actions.githubusercontent.com` → **Delete** → confirm.
+- [ ] **IAM → IAM users** → open `step1-test-user` → **Security credentials** → on the access key, **Actions → Deactivate**, then **Actions → Delete**. Then go back to the users list, select `step1-test-user` → **Delete** → type the name → **Delete**.
 - [ ] **IAM → Roles** → select `step1-test-role` → **Delete** → type the role name → **Delete**.
 - [ ] Check that both lists are back to how they were. The role list shows only AWS-managed roles, such as `AccountFullAccessRole` and `AWSServiceRoleFor…`.
 
-**Done when:** all 5 tests are ✅ and both test resources are deleted. From now on, **nothing is created by hand**: the OIDC provider and the roles come back in Step 3, as Terraform code in `bootstrap/`.
+**Done when:** Tests 1, 2, 3b, 4 and 5 are ✅, and the test role and test user are deleted. From now on, **nothing is created by hand** except the CI users' access keys (Step 3). Those are created in the console on purpose, so the secret never lands in Terraform state.
 
-**If Test 1, 2 or 3 fails**, tell me and we'll switch to plan B. CI would then run `plan` only, and you'd run `apply` locally with `aws login`. All the Terraform concepts stay the same.
+**If Test 1, 2 or 3b fails**, tell me and we'll switch to plan B. CI would then run `plan` only, and you'd run `apply` locally with `aws login`. All the Terraform concepts stay the same.
 
-**Learn:** [IAM: Policies and Permissions](https://www.pluralsight.com/courses/identity-access-management-aws-policies-permissions), plus GitHub's "Configuring OpenID Connect in AWS" doc.
+**Learn:** [IAM: Policies and Permissions](https://www.pluralsight.com/courses/identity-access-management-aws-policies-permissions), GitHub's "Configuring OpenID Connect in AWS" doc (the target design), and [CI-AUTHENTICATION.md](CI-AUTHENTICATION.md) (the lab replacement).
 
 ## Step 2: Remote state (1–2 hours, free)
 You've already done this once for `resume-site`. This time, write it yourself.
@@ -127,23 +136,31 @@ You've already done this once for `resume-site`. This time, write it yourself.
 
 **Done when:** running two `terraform plan` commands at the same time gives a lock error.
 
-## Step 3: GitHub OIDC + CI roles (2–3 hours, free)
-- [ ] `bootstrap/` in the infra repo: the GitHub OIDC provider (`aws_iam_openid_connect_provider`, the same thing you clicked in Step 1, now as code), plus three roles. [REPOSITORIES.md](REPOSITORIES.md) explains them in detail.
+## Step 3: CI authentication + CI roles (2–3 hours, free)
+Design and trade-offs: **[CI-AUTHENTICATION.md](CI-AUTHENTICATION.md)**. In short, **write the target OIDC design, but run it in `iam_user` mode**, because this account can't create identity providers.
 
-| Role | Who can assume it (trust `sub`) | Permissions |
-|---|---|---|
-| `gha-infra-plan` | `repo:elad1122/eks-preview-lab-infra:pull_request` | ReadOnlyAccess + read/write the lock file in the state bucket |
-| `gha-infra-apply` | `repo:elad1122/eks-preview-lab-infra:ref:refs/heads/main` | What `envs/platform` needs (start broad, tighten later) |
-| `gha-preview` | The app repo's PRs, **and only through the infra repo's `preview.yml` / `teardown.yml`** (the `job_workflow_ref` in the customized `sub`) | Only `pr-*` S3 buckets, only `pr-*` IAM roles **that carry the boundary**, EKS Pod Identity associations, `eks:DescribeCluster`, and push to the ECR repo |
+- [ ] `bootstrap/` in the infra repo: a variable `ci_auth` (`"oidc"` or `"iam_user"`, default `"iam_user"`) and three roles. Each role's **trust policy** switches with that variable.
 
+| Role | Trusted by, in `oidc` mode (organization) | Trusted by, in `iam_user` mode (this lab) | Permissions (the same in both) |
+|---|---|---|---|
+| `gha-infra-plan` | `sub` = `repo:elad1122/eks-preview-lab-infra:pull_request` | IAM user `ci-infra` | ReadOnlyAccess + read/write the lock file in the state bucket |
+| `gha-infra-apply` | `sub` = `repo:elad1122/eks-preview-lab-infra:ref:refs/heads/main` | IAM user `ci-infra` (its key is a **`production` environment** secret, usable only from `main`) | What `envs/platform` needs (start broad, tighten later) |
+| `gha-preview` | The app repo's PRs, through the infra repo's `preview.yml` / `teardown.yml` only (`job_workflow_ref`) | IAM user `ci-preview` (its key lives only in the app repo) | Only `pr-*` S3 buckets, only `pr-*` IAM roles **that carry the boundary**, EKS Pod Identity associations, `eks:DescribeCluster`, and push to the ECR repo |
+
+- [ ] **In `iam_user` mode:** the users `ci-infra` and `ci-preview`, under the path `/ci/`, **with no permissions except `sts:AssumeRole` + `sts:TagSession` on their own roles**.
+- [ ] **In `oidc` mode:** `data "aws_iam_openid_connect_provider"`. The organization's baseline owns the provider; the platform team doesn't create it.
 - [ ] **A permission boundary** `preview-boundary`. Every `pr-*` role must carry it, and `gha-preview` can only create roles with `iam:PermissionsBoundary` set to it.
-- [ ] **Customize the app repo's OIDC `sub` claim** to include `job_workflow_ref`, with the one-time `gh api` command in [REPOSITORIES.md](REPOSITORIES.md).
-- [ ] Use `StringEquals` on `sub`, not `StringLike repo:*`.
+- [ ] Set `max_session_duration = 3600` on the CI roles.
+- [ ] **Access keys: in the console, not in Terraform** (`aws_iam_access_key` would put the secret in state). IAM → Users → `ci-infra` / `ci-preview` → Security credentials → Create access key → paste it straight into GitHub:
+  - infra repo → Settings → Environments → **`production`** (deployment branch: `main` only) → secrets `CI_INFRA_AWS_ACCESS_KEY_ID` / `CI_INFRA_AWS_SECRET_ACCESS_KEY`
+  - also as plain repo secrets in the infra repo, for the `plan` job on PRs
+  - app repo → Settings → Secrets → `CI_PREVIEW_AWS_ACCESS_KEY_ID` / `CI_PREVIEW_AWS_SECRET_ACCESS_KEY`
+- [ ] Put a reminder in your calendar: **rotate both keys every 90 days**.
 
 **Done when:**
-- a test workflow on an infra-repo PR runs `aws sts get-caller-identity` as `gha-infra-plan`;
-- the same workflow from another branch can't assume `gha-infra-apply`;
-- a workflow written directly in the app repo **can't** assume `gha-preview`.
+- a test workflow on an infra-repo PR runs `aws sts get-caller-identity` and shows the `gha-infra-plan` role session (not the user);
+- the `ci-preview` key **can't** assume `gha-infra-apply` (AccessDenied);
+- the `ci-infra` user can't do anything by itself: `aws s3 ls` with only the user's key fails.
 
 ## Step 4: VPC module (2–3 hours, about $0 with no NAT)
 - [ ] `modules/vpc` (infra repo):
@@ -192,7 +209,7 @@ helm upgrade --install demo chart/preview-app -n demo --create-namespace \
 ## Step 8: The pipeline, the core of the project (one or two evenings)
 **In the infra repo:** write two **reusable** workflows (`on: workflow_call`).
 - [ ] `.github/workflows/preview.yml`:
-  1. Assume `gha-preview` with OIDC (`aws-actions/configure-aws-credentials`).
+  1. Assume `gha-preview` with `aws-actions/configure-aws-credentials`, using the `ci-preview` key the caller passed (`secrets: inherit`). In `oidc` mode, this would use `id-token: write` instead. See [CI-AUTHENTICATION.md](CI-AUTHENTICATION.md).
   2. Check out the **caller** (the app repo) and the infra repo, in a subfolder.
   3. Build the image from `app/` and push it, tagged with the commit SHA.
   4. `terraform apply` in `envs/preview` with `pr_number = github.event.number`.
@@ -217,7 +234,11 @@ helm upgrade --install demo chart/preview-app -n demo --create-namespace \
 - [ ] Tag the infra repo `v1`, and switch the app repo's callers from `@main` to `@v1`. `terraform fmt -check` and `validate` too.
 - [ ] Tighten `gha-apply` with **IAM Access Analyzer policy generation**, based on what CloudTrail saw it use.
 - [ ] README: architecture diagram, the cost trade-offs table above, and a GIF of a PR going from opened to preview to closed.
-- [ ] **Update your CV wording** to match what you built, for example "remote state with S3 native locking (migrated from DynamoDB)".
+- [ ] **Update your CV wording** to match what you built. Examples:
+  - "Remote state with S3 native locking (migrated from DynamoDB)."
+  - "CI authentication designed for GitHub OIDC (a switchable Terraform module). Run with a least-privilege assume-role-only CI user in an account without identity-provider support."
+
+  Be ready to explain the OIDC trust policy (`aud`, `sub`, `job_workflow_ref`) *and* why the lab used the replacement.
 
 ---
 
