@@ -1,0 +1,11 @@
+Preview app "{{ .Values.env.name }}" ({{ .Values.env.gitSha }}) deployed to namespace {{ .Release.Namespace }}.
+{{- if .Values.ingress.enabled }}
+
+URL (takes 1-2 minutes the first time the ALB is created):
+  kubectl get ingress -n {{ .Release.Namespace }} {{ include "preview-app.name" . }} -o jsonpath='http://{.status.loadBalancer.ingress[0].hostname}{{ include "preview-app.basePath" . }}/'
+{{- else }}
+
+Try it locally:
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "preview-app.name" . }} 8080:{{ .Values.service.port }}
+  open http://localhost:8080{{ include "preview-app.basePath" . }}/
+{{- end }}

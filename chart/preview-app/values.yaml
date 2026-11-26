@@ -1,0 +1,44 @@
+# Image built from app/ and pushed to ECR by the pipeline.
+image:
+  repository: preview-app
+  tag: latest
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+env:
+  # Shown on the page, e.g. "pr-42" or "dev".
+  name: local
+  # Commit SHA being deployed.
+  gitSha: unknown
+
+# URL prefix on the shared ALB, e.g. "/pr-42". Empty = served at "/".
+basePath: ""
+
+# S3 bucket created by Terraform for this environment (infra/envs/preview).
+# Empty = notes are kept in memory.
+notesBucket: ""
+awsRegion: eu-north-1
+
+serviceAccount:
+  # Must match the service account in the EKS Pod Identity association that
+  # Terraform creates, so the pod gets the pr-<N> IAM role.
+  name: preview-app
+  create: true
+
+service:
+  port: 80
+
+ingress:
+  enabled: false
+  className: alb
+  # Every PR joins one ALB through this group, so you pay for a single load balancer.
+  groupName: preview
+  scheme: internet-facing
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 256Mi
